@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voxel Parser - 3D Join</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.6.0/mapbox-gl.js"></script>
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.6.0/mapbox-gl.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        :root {
+            --dark-blue: #0D1B2A; --mid-blue: #1B263B; --light-blue: #415A77; 
+            --accent-orange: #FF8C00; --text-light: #E0E1DD;
+        }
+        body { font-family: 'Inter', sans-serif; background-color: var(--dark-blue); color: var(--text-light); }
+        #map { width: 100%; height: 100%; }
+        .map-container { position: relative; width: 100%; height: calc(100vh - 5rem); }
+        .loading-overlay {
+            display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.7); z-index: 1000; justify-content: center; align-items: center;
+        }
+        .loading-spinner {
+            border: 4px solid var(--light-blue); border-top: 4px solid var(--accent-orange);
+            border-radius: 50%; width: 50px; height: 50px; animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        /* Mapbox Popup Styling */
+        .mapboxgl-popup-content {
+            background-color: var(--mid-blue); color: var(--text-light); border: 1px solid var(--light-blue);
+            border-radius: 8px; padding: 10px; font-family: 'Inter', sans-serif; box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            max-height: 300px; overflow-y: auto; /* Tambahkan scroll jika konten terlalu panjang */
+        }
+        .mapboxgl-popup-content h4 {
+            color: var(--accent-orange); font-weight: 600; border-bottom: 1px solid var(--light-blue);
+            padding-bottom: 5px; margin-bottom: 5px;
+        }
+        .mapboxgl-popup-content div { font-size: 0.8rem; }
+        .mapboxgl-popup-content strong { color: var(--text-light); }
+        .mapboxgl-popup-content span { color: #aaa; }
+        .mapboxgl-popup-close-button { color: var(--text-light); }
+    </style>
+</head>
+<body class="flex flex-col h-screen">
+
+    <header class="h-20 bg-[var(--mid-blue)] border-b border-[var(--light-blue)] flex items-center justify-between px-6 shadow-lg">
+        <h1 class="text-2xl font-bold">
+            Visualisasi 3D <span class="text-[var(--accent-orange)]">output_bangunan.geojson</span>
+        </h1>
+        <a href="/" class="text-sm bg-gray-600 hover:bg-gray-500 px-4 py-2 rounded-md transition-colors">
+            Kembali ke Index
+        </a>
+    </header>
+
+    <main class="flex-1">
+        <div class="map-container">
+            <div id="map"></div>
+            <div id="loading-overlay" class="loading-overlay">
+                <div class="loading-spinner"></div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+    // =====================================================================
+    // == KODE JAVASCRIPT LENGKAP - GABUNGAN (JOIN) DATA ==
+    // =====================================================================
+
+    mapboxgl.accessToken = 'pk.eyJ1IjoicmVoYWdlbCIsImEiOiJjbWRoMHA3NTAwMDBhMnFzZjgyeTRoODN5In0.Ajck_EAohATqw0_b7XV5MQ';
+    const centerLon = 107.6155;
+    const centerLat = -6.9105;
+    const loadingOverlay = document.getElementById('loading-overlay');
+
+    const map = new mapboxgl.Map({
+        container: 'map',
+        style: 'mapbox://styles/mapbox/satellite-v9',
+        center: [centerLon, centerLat],
+        zoom: 15.5,
+        pitch: 60, // Sudut pandang 3D
+        bearing: -45, // Rotasi
+        antialias: true
+    });
+
+    map.on('load', () => {
+        map.addControl(new mapboxgl.NavigationControl());
+        loadAndJoinData(); // Panggil fungsi baru kita
+    });
+
+    /**
+     * Membersihkan nilai tinggi dari string (misal: "9 m²" -> 9)
+     * @param {any} heightValue - Nilai properti tinggi
+     * @returns {number | null} - Angka yang sudah bersih, atau null
+     */
+    function parseHeight(heightValue) {
+        if (typeof heightValue === 'number') {
+            return heightValue; // Sudah angka, bagus
+        }
+        if (typeof heightValue === 'string') {
+            // Hapus " m²", "m", spasi, dan ganti koma desimal
+            const cleaned = heightValue.replace(/m²|m| /g, '').replace(',', '.');
+            const num = parseFloat(cleaned);
+            return isNaN(num) ? null : num;
+        }
+        return null; // Tipe data tidak dikenal
+    }
+
+    /**
+     * Fungsi utama untuk memuat, menggabung, dan memfilter data
+     */
+    async function loadAndJoinData() {
+        loadingOverlay.style.display = 'flex';
+        
+        try {
+            // 1. Muat kedua file secara bersamaan
+            const [attrResponse, geomResponse] = await Promise.all([
+                fetch('/get_output_bangunan_data'), // Data Atribut (File Output Anda)
+                fetch('/get_building_data')           // Data Geometri (File Building.geojson)
+            ]);
+
+            if (!attrResponse.ok) throw new Error('Gagal memuat /get_output_bangunan_data (file atribut)');
+            if (!geomResponse.ok) throw new Error('Gagal memuat /get_building_data (file geometri 3D)');
+
+            const attrData = await attrResponse.json(); // Data atribut Anda (400+ baris)
+            const geomData = await geomResponse.json(); // Data geometri Polygon (Semua bangunan)
+
+            console.log("Data Atribut (output_bangunan.geojson):", attrData);
+            console.log("Data Geometri (Building.geojson):", geomData);
+
+            // 2. Buat Peta (Map) dari data atribut untuk pencarian cepat
+            // Ini memetakan gml_id -> ke seluruh propertinya
+            const attrMap = new Map();
+            for (const feature of attrData.features) {
+                const id = feature.properties.gml_id; // Kunci join kita
+                if (id) {
+                    attrMap.set(id, feature.properties);
+                }
+            }
+            
+            console.log(`Berhasil membuat Map dari ${attrMap.size} data atribut (filter).`);
+
+            // 3. Filter dan Gabungkan Data
+            const joinedFeatures = [];
+            for (const geomFeature of geomData.features) {
+                // Pastikan 'gml_id' ada di properti geometri Anda
+                const id = geomFeature.properties.gml_id; 
+                
+                // Cek apakah gml_id ini ada di daftar atribut kita (400+ data)
+                if (attrMap.has(id)) {
+                    // KETEMU! Kita gabungkan
+                    const newProps = attrMap.get(id); // Ambil properti dari output_bangunan
+                    
+                    // Kita perlu tinggi. Coba ambil dari file atribut dulu, jika gagal, ambil dari file geometri
+                    const heightFromAttr = parseHeight(newProps['Tinggi Banguan']); // "9 m²" -> 9
+                    const heightFromGeom = geomFeature.properties.measuredHeight;
+                    
+                    // Buat properti tinggi yang bersih
+                    newProps['height_clean'] = heightFromAttr || heightFromGeom || 10; // default 10m
+                    
+                    // Buat fitur baru: Geometri dari Building.geojson, Properti dari output_bangunan.geojson
+                    joinedFeatures.push({
+                        type: "Feature",
+                        geometry: geomFeature.geometry, // <-- Geometri 3D (Polygon)
+                        properties: newProps             // <-- Atribut dari file Anda
+                    });
+                }
+                // Jika tidak ada di attrMap, bangunan itu akan diabaikan (tidak di-push)
+            }
+
+            console.log(`Berhasil menggabungkan ${joinedFeatures.length} fitur.`);
+
+            if (joinedFeatures.length === 0) {
+                alert("Data berhasil dimuat, tetapi tidak ada gml_id yang cocok antara Building.geojson dan output_bangunan.geojson.");
+                loadingOverlay.style.display = 'none';
+                return;
+            }
+
+            // Buat GeoJSON final yang sudah digabung
+            const finalGeoJSON = { 
+                type: "FeatureCollection", 
+                features: joinedFeatures 
+            };
+
+            // 4. Tambahkan data final ke Peta
+            map.addSource('bangunan-joined', {
+                'type': 'geojson',
+                'data': finalGeoJSON
+            });
+
+            // 5. Buat Layer 3D dari data final
+            map.addLayer({
+                'id': 'bangunan-joined-layer',
+                'type': 'fill-extrusion', // Tipe 3D
+                'source': 'bangunan-joined', // Sumber data gabungan
+                'paint': {
+                    // vvv PERBAIKAN DI SINI vvv
+                    'fill-extrusion-color': '#FF8C00', // Ganti dari 'var(--accent-orange)'
+                    // ^^^ AKHIR PERBAIKAN ^^^
+                    'fill-extrusion-height': ['get', 'height_clean'], // Ambil tinggi bersih
+                    'fill-extrusion-base': 0,
+                    'fill-extrusion-opacity': 0.9
+                }
+            });
+
+            // 6. Zoom ke data
+            const bounds = new mapboxgl.LngLatBounds();
+            finalGeoJSON.features.forEach(feature => {
+                // Dapatkan batas dari setiap poligon
+                const type = feature.geometry.type;
+                const coords = feature.geometry.coordinates;
+                try {
+                    if (type === 'Polygon') {
+                        coords[0].forEach(c => bounds.extend(c));
+                    } else if (type === 'MultiPolygon') {
+                        coords[0][0].forEach(c => bounds.extend(c));
+                    }
+                } catch (e) {
+                    console.warn("Gagal extend bounds untuk fitur:", feature);
+                }
+            });
+            if (!bounds.isEmpty()) {
+                map.fitBounds(bounds, { padding: 150, maxZoom: 17, pitch: 60 });
+            }
+
+        } catch (error) {
+            console.error("Error saat memuat dan menggabung data:", error);
+            alert("Terjadi error. Cek console log untuk detail.\n\n" + error.message);
+        
+        } finally {
+            loadingOverlay.style.display = 'none';
+        }
+    }
+
+    // 7. Popup Interaktif
+    // Sekarang popup ini akan menampilkan data dari output_bangunan.geojson
+    // karena kita sudah mengganti propertinya.
+    map.on('click', 'bangunan-joined-layer', (e) => {
+        if (e.features.length > 0) {
+            const feature = e.features[0];
+            const properties = feature.properties;
+            
+            let popupHtml = `<h4>Detail Atribut</h4>`;
+            // Loop melalui semua properti dari output_bangunan.geojson
+            for (const key in properties) {
+                // Jangan tampilkan properti internal yang kita buat
+                if (key !== 'geometry' && key !== 'height_clean') {
+                    const value = properties[key] === null || String(properties[key]).trim() === "" ? "<em>(kosong)</em>" : properties[key];
+                    popupHtml += `<div><strong>${key}:</strong> <span>${value}</span></div>`;
+                }
+            }
+
+            new mapboxgl.Popup()
+                .setLngLat(e.lngLat)
+                .setHTML(popupHtml)
+                .addTo(map);
+        }
+    });
+
+    // Ubah kursor saat hover
+    map.on('mouseenter', 'bangunan-joined-layer', () => {
+        map.getCanvas().style.cursor = 'pointer';
+    });
+    map.on('mouseleave', 'bangunan-joined-layer', () => {
+        map.getCanvas().style.cursor = '';
+    });
+
+    </script>
+</body>
+</html>
